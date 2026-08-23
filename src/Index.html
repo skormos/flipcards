@@ -1,0 +1,71 @@
+<!DOCTYPE html>
+<html>
+  <head>
+    <base target="_top">
+    <?!= include('Styles'); ?>
+  </head>
+  <body>
+    <div id="app">
+
+      <section id="view-loading" class="view is-active">
+        <div class="centered">
+          <div class="spinner" aria-hidden="true"></div>
+          <p class="muted">Loading…</p>
+        </div>
+      </section>
+
+      <section id="view-decks" class="view">
+        <header class="page-head">
+          <h1>Flipcards</h1>
+          <button id="reload-decks" class="link" type="button">Refresh</button>
+        </header>
+        <ul id="deck-list" class="deck-list"></ul>
+        <p id="deck-empty" class="empty" hidden>
+          No decks yet. Add a tab to the spreadsheet with
+          <code>ID | Front | Back | Hint</code> in row&nbsp;1, then hit Refresh.
+        </p>
+      </section>
+
+      <section id="view-study" class="view">
+        <header class="study-head">
+          <button id="back" class="link" type="button">&larr; Decks</button>
+          <span id="deck-name" class="deck-name"></span>
+          <span id="counter" class="counter"></span>
+        </header>
+
+        <div id="card" class="card" role="button" tabindex="0" aria-label="Flip card">
+          <div class="card-inner">
+            <div class="card-face card-front"><p id="front"></p></div>
+            <div class="card-face card-back"><p id="back-text"></p></div>
+          </div>
+        </div>
+
+        <p id="hint" class="hint" hidden></p>
+        <p id="card-stat" class="hint" hidden></p>
+
+        <div class="controls">
+          <button id="miss" class="btn btn-miss" type="button">Don't know</button>
+          <button id="flip" class="btn btn-flip" type="button">Flip</button>
+          <button id="hit" class="btn btn-hit" type="button">Know it</button>
+        </div>
+        <p class="keys muted">space flip &middot; &larr; miss &middot; &rarr; know &middot; s shuffle &middot; esc decks</p>
+      </section>
+
+      <section id="view-summary" class="view">
+        <div class="centered">
+          <h2>Session complete</h2>
+          <p id="summary-score" class="score"></p>
+          <p id="summary-detail" class="muted"></p>
+        </div>
+        <div class="controls">
+          <button id="again" class="btn btn-flip" type="button">Study again</button>
+          <button id="to-decks" class="btn" type="button">Other decks</button>
+        </div>
+      </section>
+
+      <div id="toast" class="toast" hidden></div>
+    </div>
+
+    <?!= include('App'); ?>
+  </body>
+</html>

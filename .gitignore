@@ -1,0 +1,13 @@
+# clasp project settings: no credentials, but it names the script and the
+# Spreadsheet. Ignored so those ids stay out of the repo — recreate with
+# `clasp create-script` or `clasp clone-script <scriptId>`.
+.clasp.json
+
+# clasp credentials, in case one is ever written into the project
+.clasprc.json
+
+# per-machine Claude Code settings
+.claude/
+
+node_modules/
+.DS_Store

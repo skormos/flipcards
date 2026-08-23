@@ -1,0 +1,337 @@
+<script>
+(function () {
+  'use strict';
+
+  var FLUSH_EVERY = 5; // grades buffered before a write goes out
+  var MISS_GAP = 5;    // how far back a missed card is re-queued
+
+  var el = {};
+  ['view-loading', 'view-decks', 'view-study', 'view-summary',
+   'deck-list', 'deck-empty', 'reload-decks',
+   'back', 'deck-name', 'counter', 'card', 'front', 'back-text', 'hint', 'card-stat',
+   'miss', 'flip', 'hit',
+   'again', 'to-decks', 'summary-score', 'summary-detail', 'toast']
+    .forEach(function (id) { el[id] = document.getElementById(id); });
+
+  var state = {
+    decks: [],
+    deck: null,     // {id, name, cards, progress}
+    queue: [],      // cards still to get right this session
+    current: null,
+    total: 0,
+    mastered: 0,
+    firstTry: {},   // cardId -> was the first answer this session correct
+    pending: [],    // grades not yet written to the sheet
+    flushing: false
+  };
+
+  // A stable per-browser id, used only when the server can't see the viewer's
+  // email (out-of-domain). Private windows that block storage still work; they
+  // just don't carry progress across sessions.
+  var anonId = (function () {
+    try {
+      var id = localStorage.getItem('flipcards.anonId');
+      if (!id) {
+        id = 'a' + Math.random().toString(36).slice(2, 12);
+        localStorage.setItem('flipcards.anonId', id);
+      }
+      return id;
+    } catch (err) {
+      return 'a-nostorage';
+    }
+  })();
+
+  // Views -------------------------------------------------------------------
+
+  function show(id) {
+    ['view-loading', 'view-decks', 'view-study', 'view-summary'].forEach(function (name) {
+      el[name].classList.toggle('is-active', name === id);
+    });
+  }
+
+  var toastTimer = null;
+  function toast(message) {
+    el.toast.textContent = message;
+    el.toast.hidden = false;
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(function () { el.toast.hidden = true; }, 4000);
+  }
+
+  // Deck picker -------------------------------------------------------------
+
+  function loadDecks(refresh) {
+    show('view-loading');
+    google.script.run
+      .withSuccessHandler(function (decks) {
+        state.decks = decks;
+        renderDecks();
+        show('view-decks');
+      })
+      .withFailureHandler(function (err) {
+        show('view-decks');
+        toast('Could not load decks: ' + err.message);
+      })
+      .getDecks(anonId, refresh === true);
+  }
+
+  function renderDecks() {
+    el['deck-list'].textContent = '';
+    el['deck-empty'].hidden = state.decks.length > 0;
+
+    state.decks.forEach(function (deck) {
+      var title = document.createElement('span');
+      title.className = 'deck-title';
+      title.textContent = deck.name;
+
+      var count = document.createElement('span');
+      count.className = 'deck-count';
+      count.textContent = deck.count === 1 ? '1 card' : deck.count + ' cards';
+      if (deck.studied) {
+        count.textContent += ' · ' + deck.studied + ' studied';
+      }
+
+      var button = document.createElement('button');
+      button.type = 'button';
+      button.className = 'deck';
+      button.appendChild(title);
+      button.appendChild(count);
+      button.addEventListener('click', function () { openDeck(deck); });
+
+      var item = document.createElement('li');
+      item.appendChild(button);
+      el['deck-list'].appendChild(item);
+    });
+  }
+
+  function openDeck(summary) {
+    if (!summary.count) {
+      toast('“' + summary.name + '” has no cards yet.');
+      return;
+    }
+    show('view-loading');
+    google.script.run
+      .withSuccessHandler(function (deck) {
+        if (!deck.cards.length) {
+          show('view-decks');
+          toast('“' + deck.name + '” has no cards yet.');
+          return;
+        }
+        startSession(deck);
+      })
+      .withFailureHandler(function (err) {
+        show('view-decks');
+        toast(err.message);
+      })
+      .getDeck(summary.id, anonId, false);
+  }
+
+  // Study loop --------------------------------------------------------------
+
+  function shuffle(items) {
+    for (var i = items.length - 1; i > 0; i--) {
+      var j = Math.floor(Math.random() * (i + 1));
+      var tmp = items[i];
+      items[i] = items[j];
+      items[j] = tmp;
+    }
+    return items;
+  }
+
+  function startSession(deck) {
+    state.deck = deck;
+    state.queue = shuffle(deck.cards.slice());
+    state.total = deck.cards.length;
+    state.mastered = 0;
+    state.firstTry = {};
+    el['deck-name'].textContent = deck.name;
+    show('view-study');
+    next();
+  }
+
+  function next() {
+    state.current = state.queue.shift() || null;
+    if (!state.current) {
+      finish();
+      return;
+    }
+    resetFlip();
+    render();
+  }
+
+  function resetFlip() {
+    el.card.classList.add('no-anim');
+    el.card.classList.remove('is-flipped');
+    void el.card.offsetWidth; // force a reflow so the reset isn't animated
+    el.card.classList.remove('no-anim');
+  }
+
+  function render() {
+    var card = state.current;
+    el.front.textContent = card.front;
+    el['back-text'].textContent = card.back;
+
+    el.hint.textContent = card.hint || '';
+    el.hint.hidden = !card.hint;
+
+    var stat = state.deck.progress[card.id];
+    if (stat && stat.seen) {
+      var pct = Math.round((stat.correct / stat.seen) * 100);
+      el['card-stat'].textContent = 'seen ' + stat.seen + '× · ' + pct + '% right';
+      el['card-stat'].hidden = false;
+    } else {
+      el['card-stat'].hidden = true;
+    }
+
+    el.counter.textContent = state.mastered + ' / ' + state.total;
+  }
+
+  function toggleFlip() {
+    el.card.classList.toggle('is-flipped');
+  }
+
+  function grade(correct) {
+    var card = state.current;
+    if (!card) {
+      return;
+    }
+    if (!(card.id in state.firstTry)) {
+      state.firstTry[card.id] = correct;
+    }
+    state.pending.push({ cardId: card.id, correct: correct });
+
+    // Mirror the write locally so "Study again" shows live lifetime numbers.
+    var stat = state.deck.progress[card.id];
+    if (!stat) {
+      stat = state.deck.progress[card.id] = { seen: 0, correct: 0 };
+    }
+    stat.seen++;
+    stat.correct += correct ? 1 : 0;
+
+    if (correct) {
+      state.mastered++;
+    } else {
+      // Bring it back later in the same session rather than dropping it.
+      state.queue.splice(Math.min(MISS_GAP, state.queue.length), 0, card);
+    }
+
+    flush(false);
+    next();
+  }
+
+  function finish() {
+    flush(true);
+    var right = Object.keys(state.firstTry).filter(function (id) {
+      return state.firstTry[id];
+    }).length;
+    el['summary-score'].textContent = right + ' of ' + state.total + ' on the first try';
+    el['summary-detail'].textContent = state.deck.name + ' · progress saved to the spreadsheet';
+    show('view-summary');
+  }
+
+  function toDecks() {
+    flush(true);
+    loadDecks(false);
+  }
+
+  // Writing back ------------------------------------------------------------
+
+  function flush(force) {
+    if (state.flushing || !state.pending.length) {
+      return;
+    }
+    if (!force && state.pending.length < FLUSH_EVERY) {
+      return;
+    }
+
+    var batch = state.pending;
+    state.pending = [];
+    state.flushing = true;
+
+    google.script.run
+      .withSuccessHandler(function () {
+        state.flushing = false;
+        flush(false);
+      })
+      .withFailureHandler(function () {
+        // Put the batch back at the front and let the next flush retry it.
+        state.flushing = false;
+        state.pending = batch.concat(state.pending);
+        toast('Progress not saved yet — will retry.');
+      })
+      .saveProgress(state.deck.id, batch, anonId);
+  }
+
+  // Wiring ------------------------------------------------------------------
+
+  el['reload-decks'].addEventListener('click', function () { loadDecks(true); });
+  el.back.addEventListener('click', toDecks);
+  el['to-decks'].addEventListener('click', toDecks);
+  el.again.addEventListener('click', function () { startSession(state.deck); });
+
+  el.card.addEventListener('click', toggleFlip);
+
+  // Blur after a click so the next space bar reaches the global handler and
+  // flips, instead of re-triggering the button that still has focus.
+  function tapped(handler) {
+    return function (event) {
+      event.currentTarget.blur();
+      handler();
+    };
+  }
+
+  el.flip.addEventListener('click', tapped(toggleFlip));
+  el.hit.addEventListener('click', tapped(function () { grade(true); }));
+  el.miss.addEventListener('click', tapped(function () { grade(false); }));
+
+  document.addEventListener('keydown', function (event) {
+    if (event.metaKey || event.ctrlKey || event.altKey) {
+      return;
+    }
+    if (!el['view-study'].classList.contains('is-active')) {
+      return;
+    }
+    // A focused control handles its own Enter/Space; don't double-fire.
+    var tag = (event.target.tagName || '').toLowerCase();
+    if ((tag === 'button' || tag === 'input') && (event.key === ' ' || event.key === 'Enter')) {
+      return;
+    }
+    switch (event.key) {
+      case ' ':
+      case 'Enter':
+        event.preventDefault();
+        toggleFlip();
+        break;
+      case 'ArrowRight':
+      case 'j':
+      case 'J':
+        event.preventDefault();
+        grade(true);
+        break;
+      case 'ArrowLeft':
+      case 'f':
+      case 'F':
+        event.preventDefault();
+        grade(false);
+        break;
+      case 's':
+      case 'S':
+        event.preventDefault();
+        startSession(state.deck);
+        break;
+      case 'Escape':
+        event.preventDefault();
+        toDecks();
+        break;
+    }
+  });
+
+  // Closing the tab mid-session shouldn't lose the last few grades.
+  document.addEventListener('visibilitychange', function () {
+    if (document.visibilityState === 'hidden') {
+      flush(true);
+    }
+  });
+
+  loadDecks(false);
+})();
+</script>
